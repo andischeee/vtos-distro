@@ -1,0 +1,33 @@
+name: Build VTOS ISOs
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, i386]
+    container:
+      image: debian:bookworm
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check files and fix line endings
+        run: |
+          ls -la
+          test -f build.sh || { echo "build.sh is not in the repository root: move the kit files to the root"; exit 1; }
+          test -f vtos_2_1.py || { echo "vtos_2_1.py is missing in the repository root"; exit 1; }
+          find . -path ./.git -prune -o -type f -print0 | xargs -0 sed -i 's/\r$//'
+          chmod +x build.sh overlay/includes.chroot/usr/local/bin/vtos-session overlay/hooks/*.hook.chroot
+      - name: Install live-build
+        run: apt-get update && apt-get install -y live-build
+      - name: Build ${{ matrix.arch }} ISO
+        run: bash ./build.sh ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vtos-${{ matrix.arch }}
+          path: |
+            out/*
+            build-*.log

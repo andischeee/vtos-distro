@@ -4,7 +4,6 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -19,6 +18,16 @@ jobs:
           ls -la
           test -f build.sh || { echo "build.sh is not in the repository root: move the kit files to the root"; exit 1; }
           test -f vtos_2_1.py || { echo "vtos_2_1.py is missing in the repository root"; exit 1; }
+          for f in overlay/hooks/0100-vtos-system.hook.chroot \
+                   overlay/packages.list.chroot \
+                   overlay/includes.chroot/usr/local/bin/vtos-session \
+                   overlay/includes.chroot/usr/local/bin/vtos-diag \
+                   overlay/includes.chroot/etc/systemd/system/vtos-diag.service \
+                   "overlay/includes.chroot/etc/systemd/system/getty@.service.d/vtos-wait-live-config.conf"; do
+            test -f "$f" || { echo "MISSING FILE: $f (upload the whole overlay folder again)"; exit 1; }
+          done
+          grep -q "useradd" overlay/hooks/0100-vtos-system.hook.chroot || { echo "OLD hook file: update overlay/hooks"; exit 1; }
+          grep -q "nocomponents=user-setup" build.sh || { echo "OLD build.sh: update it"; exit 1; }
           find . -path ./.git -prune -o -type f -print0 | xargs -0 sed -i 's/\r$//'
           chmod +x build.sh overlay/includes.chroot/usr/local/bin/vtos-session overlay/hooks/*.hook.chroot
       - name: Install live-build

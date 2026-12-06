@@ -1,0 +1,162 @@
+#!/bin/bash
+# vtos-install: install the running VTOS live system onto a disk (persistent, runs from disk, not RAM).
+# Erases the chosen disk completely. Run: sudo vtos-install
+set -euo pipefail
+[ "$(id -u)" -eq 0 ] || exec sudo "$0" "$@"
+export LC_ALL=C
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+
+SRC=/run/live/rootfs/filesystem.squashfs
+[ -d "$SRC" ] || die "VTOS must be running from the live ISO/USB to be installed."
+ARCH="$(dpkg --print-architecture)"
+if [ -d /sys/firmware/efi ]; then MODE=uefi; else MODE=bios; fi
+if [ "$MODE" = uefi ] && [ "$ARCH" != amd64 ]; then
+    die "UEFI install is only supported by the 64-bit image. Boot the PC in BIOS/Legacy mode."
+fi
+for tool in sfdisk mkfs.ext4 rsync grub-install; do
+    command -v "$tool" >/dev/null || die "missing tool: $tool"
+done
+[ "$MODE" = bios ] || command -v mkfs.vfat >/dev/null || die "missing tool: mkfs.vfat"
+
+echo "=== VTOS installer ($ARCH, boot mode: $MODE) ==="
+echo
+
+# Disk the live system itself runs from (never offered)
+LIVE_DEV="$(findmnt -no SOURCE /run/live/medium 2>/dev/null || true)"
+LIVE_DISK=""
+if [ -n "$LIVE_DEV" ]; then
+    LIVE_DISK="$(lsblk -no PKNAME "$LIVE_DEV" 2>/dev/null | head -n1 || true)"
+    [ -n "$LIVE_DISK" ] || LIVE_DISK="$(basename "$LIVE_DEV")"
+fi
+
+DISKS=()
+while read -r name type; do
+    [ "$type" = disk ] || continue
+    [ "$(basename "$name")" != "$LIVE_DISK" ] || continue
+    DISKS+=("$name")
+done < <(lsblk -dpno NAME,TYPE -e 1,2,7,11)
+
+[ "${#DISKS[@]}" -gt 0 ] || die "no target disk found (attach a disk; the disk you booted from is not offered)."
+
+echo "Available disks:"
+for i in "${!DISKS[@]}"; do
+    printf '  %d) %s  %s  %s\n' "$((i+1))" "${DISKS[$i]}" \
+        "$(lsblk -dno SIZE "${DISKS[$i]}")" "$(lsblk -dno MODEL "${DISKS[$i]}" | sed 's/ *$//')"
+done
+echo
+read -rp "Number of the disk to install to (empty = cancel): " N
+[ -n "$N" ] || { echo "Cancelled."; exit 0; }
+[[ "$N" =~ ^[0-9]+$ ]] && [ "$N" -ge 1 ] && [ "$N" -le "${#DISKS[@]}" ] || die "invalid number."
+D="${DISKS[$((N-1))]}"
+
+SIZE="$(blockdev --getsize64 "$D")"
+[ "$SIZE" -ge $((3*1024*1024*1024)) ] || die "disk is too small (need at least 3 GB)."
+if lsblk -no MOUNTPOINT "$D" | grep -q .; then
+    die "$D has mounted partitions. Unmount them first."
+fi
+
+echo
+echo "!!! ALL DATA ON $D WILL BE ERASED !!!"
+read -rp "To continue type the disk name ($(basename "$D")): " CONFIRM
+[ "$CONFIRM" = "$(basename "$D")" ] || { echo "Cancelled."; exit 0; }
+
+echo
+read -rsp "New password for user 'vtos' (empty = keep 'live'): " P1; echo
+if [ -n "$P1" ]; then
+    read -rsp "Repeat password: " P2; echo
+    [ "$P1" = "$P2" ] || die "passwords do not match."
+fi
+
+T=/mnt/vtos-target
+cleanup() {
+    cd /
+    umount -R "$T" 2>/dev/null || umount -lR "$T" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+part() { case "$D" in *[0-9]) echo "${D}p$1" ;; *) echo "${D}$1" ;; esac; }
+
+echo "[1/6] Partitioning $D ..."
+wipefs -a "$D" >/dev/null
+if [ "$MODE" = uefi ]; then
+    printf 'label: gpt\n,256M,U\n,,L\n' | sfdisk -q "$D"
+    ESP="$(part 1)"; ROOT="$(part 2)"
+else
+    printf 'label: dos\n,,L,*\n' | sfdisk -q "$D"
+    ROOT="$(part 1)"; ESP=""
+fi
+blockdev --rereadpt "$D" 2>/dev/null || true
+udevadm settle || true
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -b "$ROOT" ] && break; sleep 1; done
+[ -b "$ROOT" ] || die "partition $ROOT did not appear."
+
+echo "[2/6] Creating file systems ..."
+mkfs.ext4 -F -q -L vtos-root "$ROOT"
+[ -z "$ESP" ] || mkfs.vfat -F 32 -n VTOSEFI "$ESP" >/dev/null
+
+mkdir -p "$T"
+mount "$ROOT" "$T"
+if [ -n "$ESP" ]; then mkdir -p "$T/boot/efi"; mount "$ESP" "$T/boot/efi"; fi
+
+echo "[3/6] Copying the system (this takes a few minutes) ..."
+rsync -aHAX --numeric-ids --info=progress2 "$SRC"/ "$T"/
+
+echo "[4/6] Configuring the installed system ..."
+{
+    echo "UUID=$(blkid -s UUID -o value "$ROOT") / ext4 errors=remount-ro,noatime 0 1"
+    if [ -n "$ESP" ]; then echo "UUID=$(blkid -s UUID -o value "$ESP") /boot/efi vfat umask=0077 0 2"; fi
+} > "$T/etc/fstab"
+
+# Settings that live-config applies only at live boot
+echo vtos > "$T/etc/hostname"
+printf '127.0.0.1 localhost\n127.0.1.1 vtos\n' > "$T/etc/hosts"
+printf 'XKBMODEL="pc105"\nXKBLAYOUT="us,ru"\nXKBVARIANT=","\nXKBOPTIONS="grp:alt_shift_toggle"\nBACKSPACE="guess"\n' > "$T/etc/default/keyboard"
+echo 'LANG=en_US.UTF-8' > "$T/etc/default/locale"
+ln -sf /usr/share/zoneinfo/Etc/UTC "$T/etc/localtime"
+echo Etc/UTC > "$T/etc/timezone"
+
+mkdir -p "$T/etc/systemd/system/getty@tty1.service.d"
+cat > "$T/etc/systemd/system/getty@tty1.service.d/autologin.conf" <<'CONF'
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty -o '-p -f -- \\u' --noclear --autologin vtos %I $TERM
+CONF
+
+cat > "$T/etc/default/grub" <<'CONF'
+GRUB_DEFAULT=0
+GRUB_TIMEOUT=2
+GRUB_DISTRIBUTOR=VTOS
+GRUB_CMDLINE_LINUX_DEFAULT="quiet loglevel=3 consoleblank=0"
+GRUB_CMDLINE_LINUX=""
+CONF
+
+mount --bind /dev "$T/dev"
+mount --bind /dev/pts "$T/dev/pts"
+mount -t proc proc "$T/proc"
+mount -t sysfs sysfs "$T/sys"
+mount --bind /run "$T/run"
+if [ "$MODE" = uefi ]; then mount --bind /sys/firmware/efi/efivars "$T/sys/firmware/efi/efivars" 2>/dev/null || true; fi
+
+sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' "$T/etc/locale.gen" 2>/dev/null || true
+grep -q '^en_US.UTF-8 UTF-8' "$T/etc/locale.gen" 2>/dev/null || echo 'en_US.UTF-8 UTF-8' >> "$T/etc/locale.gen"
+chroot "$T" locale-gen >/dev/null 2>&1 || echo "  (locale-gen failed, continuing)"
+if [ -n "$P1" ]; then echo "vtos:$P1" | chroot "$T" chpasswd; fi
+
+echo "[5/6] Removing live-boot components and rebuilding the initramfs ..."
+chroot "$T" apt-get -y purge live-boot live-boot-initramfs-tools live-config live-config-systemd >/dev/null 2>&1 \
+    || echo "  (live packages could not be removed, continuing)"
+chroot "$T" update-initramfs -u -k all
+
+echo "[6/6] Installing the boot loader ..."
+if [ "$MODE" = uefi ]; then
+    chroot "$T" grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --recheck
+else
+    chroot "$T" grub-install --target=i386-pc --recheck "$D"
+fi
+chroot "$T" update-grub
+sync
+
+echo
+echo "Done. VTOS is installed on $D."
+echo "Power off, remove the ISO/USB (VirtualBox: remove the optical disk) and boot from the disk."

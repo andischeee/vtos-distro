@@ -22,6 +22,7 @@ jobs:
                    overlay/packages.list.chroot \
                    overlay/includes.chroot/usr/local/bin/vtos-session \
                    overlay/includes.chroot/usr/local/bin/vtos-diag \
+                   overlay/includes.chroot/usr/local/bin/vtos-install \
                    overlay/includes.chroot/etc/systemd/system/vtos-diag.service \
                    "overlay/includes.chroot/etc/systemd/system/getty@.service.d/vtos-wait-live-config.conf"; do
             test -f "$f" || { echo "MISSING FILE: $f (upload the whole overlay folder again)"; exit 1; }
@@ -29,7 +30,7 @@ jobs:
           grep -q "useradd" overlay/hooks/0100-vtos-system.hook.chroot || { echo "OLD hook file: update overlay/hooks"; exit 1; }
           grep -q "nocomponents=user-setup" build.sh || { echo "OLD build.sh: update it"; exit 1; }
           find . -path ./.git -prune -o -type f -print0 | xargs -0 sed -i 's/\r$//'
-          chmod +x build.sh overlay/includes.chroot/usr/local/bin/vtos-session overlay/hooks/*.hook.chroot
+          chmod +x build.sh overlay/includes.chroot/usr/local/bin/vtos-session overlay/includes.chroot/usr/local/bin/vtos-install overlay/hooks/*.hook.chroot
       - name: Install live-build
         run: apt-get update && apt-get install -y live-build
       - name: Build ${{ matrix.arch }} ISO

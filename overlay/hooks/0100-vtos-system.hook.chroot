@@ -1,0 +1,52 @@
+#!/bin/sh
+set -e
+
+# Make "vtos" work as a command in any shell
+ln -sf /opt/vtos/vtos.py /usr/local/bin/vtos
+chmod +x /opt/vtos/vtos.py /usr/local/bin/vtos-session /usr/local/bin/vtos-diag /usr/local/bin/vtos-install
+systemctl enable vtos-diag.service 2>/dev/null || true
+
+# Branding
+VER="$(sed -n 's/^VERSION = "\(.*\)"/\1/p' /opt/vtos/vtos.py | head -n1)"
+[ -n "$VER" ] || VER="2.1"
+cat > /usr/lib/os-release <<OSR
+NAME="VTOS"
+PRETTY_NAME="VTOS $VER (Debian 12 base)"
+ID=vtos
+ID_LIKE=debian
+VERSION_ID="$VER"
+VERSION="$VER"
+VERSION_CODENAME=bookworm
+HOME_URL="https://www.debian.org/"
+OSR
+BUILD="$(date -u +%m%d-%H%M)"
+printf 'VTOS %s (build %s) \\n \\l\n\n' "$VER" "$BUILD" > /etc/issue
+printf 'VTOS %s\n' "$VER" > /etc/issue.net
+
+# Lighter and quicker boot: no background maintenance timers, no unneeded services
+for unit in apt-daily.timer apt-daily-upgrade.timer man-db.timer e2scrub_all.timer \
+            fstrim.timer dpkg-db-backup.timer logrotate.timer ModemManager.service \
+            NetworkManager-wait-online.service; do
+    systemctl disable "$unit" 2>/dev/null || true
+    systemctl mask "$unit" 2>/dev/null || true
+done
+
+# Keep logs in RAM only and small
+mkdir -p /etc/systemd/journald.conf.d
+printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=16M\n' > /etc/systemd/journald.conf.d/vtos.conf
+
+# Default user config (kept in a visible folder in the repository, installed as hidden ~/.config here)
+mkdir -p /etc/skel/.config/neofetch /etc/skel/.config/vtos
+cp /usr/share/vtos/skel/neofetch.conf /etc/skel/.config/neofetch/config.conf
+cp /usr/share/vtos/skel/apps.json /etc/skel/.config/vtos/apps.json
+
+# Create the "vtos" user at build time, so autologin never races with live-config
+GROUPS_LIST=""
+for g in sudo audio cdrom floppy video plugdev netdev; do
+    getent group "$g" >/dev/null && GROUPS_LIST="${GROUPS_LIST:+$GROUPS_LIST,}$g"
+done
+getent passwd vtos >/dev/null || useradd -m -s /bin/bash -G "$GROUPS_LIST" vtos
+echo 'vtos:live' | chpasswd
+mkdir -p /etc/sudoers.d
+echo 'vtos ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/vtos
+chmod 0440 /etc/sudoers.d/vtos

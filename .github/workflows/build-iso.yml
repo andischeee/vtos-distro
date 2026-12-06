@@ -23,6 +23,8 @@ jobs:
                    overlay/includes.chroot/usr/local/bin/vtos-session \
                    overlay/includes.chroot/usr/local/bin/vtos-diag \
                    overlay/includes.chroot/usr/local/bin/vtos-install \
+                   overlay/includes.chroot/usr/share/vtos/logo.txt \
+                   overlay/includes.chroot/etc/skel/.config/neofetch/config.conf \
                    overlay/includes.chroot/etc/systemd/system/vtos-diag.service \
                    "overlay/includes.chroot/etc/systemd/system/getty@.service.d/vtos-wait-live-config.conf"; do
             test -f "$f" || { echo "MISSING FILE: $f (upload the whole overlay folder again)"; exit 1; }

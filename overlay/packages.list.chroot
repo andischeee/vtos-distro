@@ -1,0 +1,51 @@
+# Only what VTOS really uses (python3 + curses, psutil, nmcli/nmtui, ip, sudo, timedatectl, dpkg)
+python3
+python3-psutil
+network-manager
+wpasupplicant
+iproute2
+iputils-ping
+rfkill
+sudo
+dbus
+libpam-systemd
+policykit-1
+systemd-timesyncd
+ca-certificates
+tzdata
+locales
+kbd
+console-setup
+keyboard-configuration
+ncurses-base
+ncurses-term
+bash
+less
+nano
+pciutils
+usbutils
+# Firmware for common Wi-Fi cards and GPUs (without it the screen can stay black on new AMD GPUs)
+firmware-iwlwifi
+firmware-realtek
+firmware-atheros
+firmware-brcm80211
+firmware-misc-nonfree
+firmware-amd-graphics
+# Base tools that live-config needs to create the "vtos" user and that --apt-recommends false can leave out
+login
+passwd
+adduser
+procps
+live-boot
+live-config
+live-config-systemd
+dbus-user-session
+# Installer to disk (vtos-install)
+fdisk
+dosfstools
+rsync
+grub-common
+grub2-common
+grub-pc-bin
+# System info with the VTOS logo (config: /etc/skel/.config/neofetch, logo: /usr/share/vtos/logo.txt)
+neofetch
